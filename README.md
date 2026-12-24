@@ -12,11 +12,13 @@ Previously the agreed on solution has been to put a 20 second delay into the sle
 1. Added a force unbind that causes the 8bitdo controller to turn off as soon as you sleep.
 2. Waits for the idle version of the device to show up (or for 20 seconds)
 3. Enables usb wake on the hub level.
+4. If the controller is still on after that, remembers it, because it will wake the system when it turns off later.
 
 On wake we:
 
 1. Disable usb wake at the hub level.
 2. Attempt to rebind the usb port (not sure if this is valueable yet)
+3. If the controller was still on when the system went to sleep and it turning off is what woke the system, go back to sleep after about 4 seconds.
 
 # Setup
 

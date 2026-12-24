@@ -14,8 +14,19 @@ if [ -z "$PORT" ] || [ -z "$HUB" ] || [ -z "$VENDOR_ID" ] || [ -z "$PRODUCT_ID" 
     exit 1
 fi
 
+# Remembers a sleep that started with the controller still on.
+STATE_FILE=/run/8bitdo-sleep-fix.state
+
+# How many wake events the hub has signalled. The counter only exists while
+# wakeup is enabled on the hub.
+hub_events() {
+    cat /sys/bus/usb/devices/$HUB/wakeup/wakeup*/event_count 2>/dev/null | head -n 1
+}
+
 case $1 in
     sleep)
+        rm -f "$STATE_FILE"
+
         # turn off the controller automatically. this shortens our wait time before sleep
         # and removes a manual step for the user.
         if lsusb | grep -q "$VENDOR_ID:$PRODUCT_ID"; then
@@ -52,13 +63,50 @@ case $1 in
             echo "enabled" > /sys/bus/usb/devices/$HUB/power/wakeup
         fi
 
+        # If the controller is still on, it will wake the system when it turns off
+        # later. Take note so that wake can be told apart from a real one.
+        if [ "$(cat /sys/bus/usb/devices/$PORT/idProduct 2>/dev/null)" = "$PRODUCT_ID" ]; then
+            echo "Controller is still on; will go back to sleep if it wakes the system by turning off."
+            events=$(hub_events)
+            echo "${events:-0}" > "$STATE_FILE"
+        fi
+
         ;;
 
     wake)
 
+        # Read this before disabling wakeup below, which removes the counter.
+        events_after=$(hub_events)
+
         if [ -f /sys/bus/usb/devices/$HUB/power/wakeup ]; then
             echo "Disabling wakeup on hub $HUB"
             echo "disabled" > /sys/bus/usb/devices/$HUB/power/wakeup
+        fi
+
+        # Only check further if the controller was on when we went to sleep and the
+        # hub signalled a wake. This runs in its own unit because suspending again
+        # has to wait until this sleep cycle has finished.
+        if [ -f "$STATE_FILE" ]; then
+            events_before=$(cat "$STATE_FILE")
+            rm -f "$STATE_FILE"
+            if [ "${events_after:-0}" -gt "${events_before:-0}" ]; then
+                systemd-run --quiet --collect --no-block \
+                    --property=EnvironmentFile="$CONFIG_FILE" "$0" recheck
+            fi
+        fi
+
+        ;;
+
+    recheck)
+
+        # Give the dongle time to come back as either the idle or the active device.
+        sleep 4
+
+        if [ "$(cat /sys/bus/usb/devices/$PORT/idProduct 2>/dev/null)" = "$IDLE_PRODUCT_ID" ]; then
+            echo "Woken by the controller turning off; going back to sleep."
+            systemctl suspend
+        else
+            echo "Controller is not idle; staying awake."
         fi
 
         ;;
